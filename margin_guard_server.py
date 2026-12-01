@@ -49,7 +49,15 @@ def evaluate_order_margin(order: dict) -> dict:
         SKU_COSTS.get(i.get("sku") or "DEFAULT", SKU_COSTS["DEFAULT"])["est_shipping"] * int(i.get("quantity", 1))
         for i in order.get("line_items", [])
     )
-    fee = round((rev * 0.029) + 0.30, 2) if rev > 0 else 0.0
+    gateways = [str(g).lower() for g in order.get("payment_gateway_names", []) if g]
+    gateway_str = " ".join(gateways)
+    if any(k in gateway_str for k in ("klarna", "afterpay", "affirm", "sezzle", "installment")):
+        fee_rate, fee_fixed, gateway_label = 0.0599, 0.30, "BNPL (5.99%+$0.30)"
+    elif "paypal" in gateway_str:
+        fee_rate, fee_fixed, gateway_label = 0.0349, 0.49, "PayPal (3.49%+$0.49)"
+    else:
+        fee_rate, fee_fixed, gateway_label = 0.0290, 0.30, "Card (2.9%+$0.30)"
+    fee = round((rev * fee_rate) + fee_fixed, 2) if rev > 0 else 0.0
     profit = round(rev - cogs - ship - fee, 2)
     margin = round((profit / rev) * 100, 2) if rev > 0 else 0.0
 
@@ -75,6 +83,7 @@ def evaluate_order_margin(order: dict) -> dict:
         "total_cogs": round(cogs, 2),
         "est_shipping_cost": round(ship, 2),
         "processing_fee": fee,
+        "payment_gateway": gateway_label,
         "net_profit": profit,
         "margin_pct": margin,
         "action": "HOLD_FULFILLMENT" if reasons else "APPROVE",
@@ -175,6 +184,48 @@ def hold_shopify_fulfillment(order_id: str, reason_notes: str) -> str:
     return f"LIVE_HOLD_PLACED [{', '.join(held_ids)}]" if held_ids else "HOLD_API_ERROR"
 
 
+
+
+def tag_shopify_order(order_id: str, tags: list) -> str:
+    domain = SETTINGS.get("shopify_domain", "").replace("https://", "").strip("/")
+    token = SETTINGS.get("shopify_access_token", "")
+    try:
+        fresh_tok, _ = dashboard.get_shop_token_and_plan(domain)
+        if fresh_tok:
+            token = fresh_tok
+    except Exception:
+        pass
+    if not domain or not token or not tags:
+        return "TAG_SKIPPED"
+
+    url = f"https://{domain}/admin/api/2026-01/graphql.json"
+    headers = {
+        "Content-Type": "application/json",
+        "X-Shopify-Access-Token": token,
+        "User-Agent": "MarginGuardBot/1.0"
+    }
+    gid = order_id if str(order_id).startswith("gid://") else f"gid://shopify/Order/{order_id}"
+    mutation = """
+    mutation tagsAdd($id: ID!, $tags: [String!]!) {
+      tagsAdd(id: $id, tags: $tags) {
+        node { id }
+        userErrors { field message }
+      }
+    }
+    """
+    try:
+        resp = http.request(
+            "POST",
+            url,
+            body=json.dumps({"query": mutation, "variables": {"id": gid, "tags": tags}}).encode("utf-8"),
+            headers=headers
+        )
+        data = json.loads(resp.data.decode("utf-8"))
+        errs = data.get("data", {}).get("tagsAdd", {}).get("userErrors", [])
+        return "TAGS_ADDED" if not errs else f"TAG_ERROR: {errs[0].get('message', '')}"
+    except Exception as e:
+        return f"TAG_EXCEPTION: {e}"
+
 def send_instant_alert(res: dict, hold_status: str):
     webhook_url = SETTINGS.get("alert_webhook_url", "")
     if not webhook_url: return
@@ -182,6 +233,7 @@ def send_instant_alert(res: dict, hold_status: str):
         f"🚨 **LIVE WEBHOOK MARGIN GUARD HOLD** 🚨\n"
         f"**Order:** `{res['order_number']}` (ID: `{res['order_id']}`)\n"
         f"**Gross Revenue:** ${res['gross_revenue']:.2f} | **Net Profit:** ${res['net_profit']:.2f} ({res['margin_pct']}%)\n"
+        f"**Gateway Fee:** ${res['processing_fee']:.2f} [{res.get('payment_gateway', 'Card')}]\n"
         f"**Reasons:** `{res['hold_reasons']}`\n"
         f"**Shopify Status:** `{hold_status}`\n"
         f"🔗 https://admin.shopify.com/store/{SETTINGS.get('shopify_domain', 'ticktron').split('.')[0]}/orders/{res['order_id']}"
@@ -325,6 +377,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
             print(f"    [!] Margin anomaly detected! Placing fulfillment hold...")
             incoming_shop = self.headers.get("X-Shopify-Shop-Domain", "")
             res["shopify_hold_status"] = hold_shopify_fulfillment(res["order_id"], res["hold_reasons"])
+            order_tags = ["MarginGuard:Hold", "MarginGuard:LowMargin"]
+            if "HEAVY_DISCOUNT" in res["hold_reasons"] or "STACKED_CODES" in res["hold_reasons"]:
+                order_tags.append("MarginGuard:DiscountLeak")
+            res["shopify_tag_status"] = tag_shopify_order(res["order_id"], order_tags)
             send_instant_alert(res, res["shopify_hold_status"])
             notify_admin_discord("💰 Low-Margin Order Caught!", incoming_shop, f"Order {res['order_number']} | Net: ${res['net_profit']:.2f} ({res['margin_pct']}%) | Status: {res['shopify_hold_status']}")
         else:
