@@ -3,7 +3,9 @@ import os, json, sqlite3, sys, hmac, hashlib, base64, urllib.request
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse, urlencode
 
-DB_PATH = "margin_guard.db"
+DB_PATH = os.environ.get("DB_PATH", "margin_guard.db").strip() or "margin_guard.db"
+if os.path.dirname(DB_PATH):
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://order-margin-guard.onrender.com").rstrip("/")
 SCOPES = "read_products,read_orders,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders"
 
@@ -700,8 +702,8 @@ th, td {{ text-align: left; padding: 10px; border-bottom: 1px solid #334155; }}
     <input type="hidden" name="shop" value="{shop}">
     <label>Minimum Profit Margin (%)</label>
     <input type="number" step="0.1" name="min_margin_pct" value="{min_m}" required>
-    <label>Discord Alert Webhook URL</label>
-    <input type="url" name="alert_webhook_url" value="{webhook}" required>
+    <label>Alert Destination (Discord Webhook, Slack Webhook, or Email)</label>
+    <input type="text" name="alert_webhook_url" value="{webhook}" placeholder="https://discord.com/api/webhooks/... or hooks.slack.com/... or you@store.com" required>
     <button type="submit">Save Settings</button>
   </form>
 </div>
