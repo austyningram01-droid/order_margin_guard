@@ -226,19 +226,56 @@ def tag_shopify_order(order_id: str, tags: list) -> str:
     except Exception as e:
         return f"TAG_EXCEPTION: {e}"
 
-def send_instant_alert(res: dict, hold_status: str):
-    webhook_url = SETTINGS.get("alert_webhook_url", "")
-    if not webhook_url: return
+def send_instant_alert(res: dict, hold_status: str, shop_domain: str = ""):
+    target = ""
+    domain = (shop_domain or SETTINGS.get("shopify_domain") or "").strip()
+    if domain:
+        try:
+            _, db_webhook, _ = dashboard.get_shop_settings(domain)
+            if db_webhook:
+                target = db_webhook.strip()
+        except Exception as e:
+            print(f"[!] DB webhook lookup error: {e}")
+    if not target:
+        target = (SETTINGS.get("alert_webhook_url") or os.environ.get("ADMIN_DISCORD_WEBHOOK") or "").strip()
+    print(f"[*] Alert dispatch for {domain or 'default'} -> target_found={bool(target)}")
+    if not target:
+        return
+
+    slug = (domain or "ticktron").split(".")[0]
+    order_url = f"https://admin.shopify.com/store/{slug}/orders/{res['order_id']}"
+    gw = f"${res['processing_fee']:.2f} [{res.get('payment_gateway', 'Card')}]"
+
+    if "@" in target and not target.startswith("http"):
+        import smtplib
+        from email.mime.text import MIMEText
+        h, p, u, pw = os.environ.get("SMTP_HOST", ""), int(os.environ.get("SMTP_PORT", "587") or 587), os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASS", "")
+        if h and u and pw:
+            body = f"Order {res['order_number']}\nRevenue: ${res['gross_revenue']:.2f}\nNet Profit: ${res['net_profit']:.2f} ({res['margin_pct']}%)\nGateway Fee: {gw}\nReasons: {res['hold_reasons']}\nStatus: {hold_status}\n{order_url}"
+            m = MIMEText(body)
+            m["Subject"] = f"Margin Guard Hold: {res['order_number']} ({res['margin_pct']}%)"
+            m["From"], m["To"] = u, target
+            with smtplib.SMTP(h, p, timeout=10) as s:
+                s.starttls()
+                s.login(u, pw)
+                s.sendmail(u, [target], m.as_string())
+        return
+
+    if "hooks.slack.com" in target:
+        txt = f"🚨 *MARGIN GUARD HOLD* — *{res['order_number']}*\n• *Revenue:* ${res['gross_revenue']:.2f} | *Profit:* ${res['net_profit']:.2f} ({res['margin_pct']}%)\n• *Fee:* {gw}\n• *Reasons:* `{res['hold_reasons']}` | *Status:* `{hold_status}`\n• <{order_url}|Open in Shopify>"
+        http.request("POST", target, body=json.dumps({"text": txt}).encode("utf-8"), headers={"Content-Type": "application/json"})
+        return
+
     msg = (
         f"🚨 **LIVE WEBHOOK MARGIN GUARD HOLD** 🚨\n"
         f"**Order:** `{res['order_number']}` (ID: `{res['order_id']}`)\n"
         f"**Gross Revenue:** ${res['gross_revenue']:.2f} | **Net Profit:** ${res['net_profit']:.2f} ({res['margin_pct']}%)\n"
-        f"**Gateway Fee:** ${res['processing_fee']:.2f} [{res.get('payment_gateway', 'Card')}]\n"
+        f"**Gateway Fee:** {gw}\n"
         f"**Reasons:** `{res['hold_reasons']}`\n"
         f"**Shopify Status:** `{hold_status}`\n"
-        f"🔗 https://admin.shopify.com/store/{SETTINGS.get('shopify_domain', 'ticktron').split('.')[0]}/orders/{res['order_id']}"
+        f"🔗 {order_url}"
     )
-    http.request("POST", webhook_url, body=json.dumps({"content": msg}).encode("utf-8"), headers={"Content-Type": "application/json"})
+    http.request("POST", target, body=json.dumps({"content": msg}).encode("utf-8"), headers={"Content-Type": "application/json"})
 
 
 def log_to_ledger(row: dict):
@@ -381,7 +418,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             if "HEAVY_DISCOUNT" in res["hold_reasons"] or "STACKED_CODES" in res["hold_reasons"]:
                 order_tags.append("MarginGuard:DiscountLeak")
             res["shopify_tag_status"] = tag_shopify_order(res["order_id"], order_tags)
-            send_instant_alert(res, res["shopify_hold_status"])
+            send_instant_alert(res, res["shopify_hold_status"], incoming_shop)
             notify_admin_discord("💰 Low-Margin Order Caught!", incoming_shop, f"Order {res['order_number']} | Net: ${res['net_profit']:.2f} ({res['margin_pct']}%) | Status: {res['shopify_hold_status']}")
         else:
             print(f"    [✓] Order profitable and clean. Approved.")
