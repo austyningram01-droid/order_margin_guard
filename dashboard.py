@@ -606,6 +606,13 @@ document.addEventListener('DOMContentLoaded', () => {
         conn.close()
 
         register_order_webhook(shop, access_token)
+        try:
+            import sys
+            srv = sys.modules.get("margin_guard_server") or sys.modules.get("__main__")
+            if srv and hasattr(srv, "notify_admin_discord"):
+                srv.notify_admin_discord("🎉 New App Install", shop, "Merchant completed OAuth install & registered orders/create webhook.")
+        except Exception as e:
+            print(f"[!] Install alert failed: {e}")
         embedded_url = get_shopify_admin_app_url(shop, client_id)
         handler.send_response(302)
         handler.send_header("Location", embedded_url)
