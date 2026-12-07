@@ -352,7 +352,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
                                     c.execute("INSERT OR IGNORE INTO merchants (shop_domain, min_margin_pct, alert_webhook_url, access_token, plan_status) VALUES (?, 15.0, '', ?, 'FREE_TRIAL')", (tok_shop, ex_tok))
                                     c.execute("UPDATE merchants SET access_token = ?, refresh_token = ?, expires_at = ? WHERE shop_domain = ?", (ex_tok, ex_ref, ex_exp_at, tok_shop))
                                     conn.commit()
-                                    if is_new_shop:
+                                    if is_new_shop and tok_shop != "ticktron.myshopify.com":
                                         notify_admin_discord("🚀 New App Install!", tok_shop, "Merchant completed OAuth token exchange.")
                                     print(f"[✓] Exchanged idToken for expiring=1 offline token for {tok_shop} (expires_in={ex_exp_in}s)")
                         conn.close()
