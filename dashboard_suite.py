@@ -35,7 +35,7 @@ def resolve_plan_tier(plan_status: str) -> str:
 
 
 def is_pro_unlocked(shop_domain: str, tier: str) -> bool:
-    return tier == "pro" or shop_domain.strip().lower() in DEV_TEST_SHOPS
+    return tier != "free" or shop_domain.strip().lower() in DEV_TEST_SHOPS
 
 
 def sync_plan_tier_to_settings(
@@ -238,7 +238,7 @@ def render_profit_suite_cards(
     if not growth_ready:
         upgrade_cta = (
             f"<div style='margin-top:12px;padding:12px;background:#0f172a;border:1px solid #0284c7;border-radius:8px;display:flex;justify-content:space-between;align-items:center;gap:12px'>"
-            f"<span style='font-size:13px;color:#e2e8f0'>Unlock full <strong>Growth ($79/mo)</strong> profit-leak analytics &amp; <strong>Pro ($149/mo)</strong> automated kill-switches.</span>"
+            f"<span style='font-size:13px;color:#e2e8f0'>Upgrade to <strong>Pro ($9.99/mo)</strong> to unlock full profit-leak analytics &amp; automated discount kill-switches.</span>"
             f"<a class='btn-link' target='_top' href='{pricing_url}'>Upgrade Suite</a></div>"
         )
 
@@ -246,7 +246,7 @@ def render_profit_suite_cards(
     if not pro_ready:
         pro_lock_banner = (
             f"<div style='margin-bottom:12px;padding:10px 12px;background:#0f172a;border:1px solid #f59e0b;border-radius:6px;display:flex;justify-content:space-between;align-items:center;gap:12px'>"
-            f"<span style='font-size:13px;color:#fde68a'>🔒 Auto-Pause requires the <strong>Pro ($149/mo)</strong> plan. Lower tiers still receive leak alerts &amp; recommendations.</span>"
+            f"<span style='font-size:13px;color:#fde68a'>🔒 Auto-Pause requires the <strong>Pro ($9.99/mo)</strong> plan. Free accounts still receive leak alerts &amp; recommendations.</span>"
             f"<a class='btn-link' target='_top' href='{pricing_url}'>Unlock Pro</a></div>"
         )
 
