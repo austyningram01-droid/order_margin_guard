@@ -121,6 +121,7 @@ def save_guardrail_settings(
 
 def _fetch_7d_metrics(shop_domain: str, db_path: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
     cutoff = (datetime.utcnow() - timedelta(days=7)).isoformat()
+    window_label = "Last 7 Days"
     with get_conn(db_path) as conn:
         rows = conn.execute(
             """
@@ -132,6 +133,19 @@ def _fetch_7d_metrics(shop_domain: str, db_path: str) -> Tuple[Dict[str, Any], L
             """,
             (shop_domain, cutoff),
         ).fetchall()
+        if not rows:
+            window_label = "All Synced Orders"
+            rows = conn.execute(
+                """
+                SELECT order_name, true_net_profit, shipping_delta, payment_fee,
+                       total_discounts, discount_codes_json, leak_reasons_json
+                FROM order_profit_breakdowns
+                WHERE shop_domain = ?
+                ORDER BY id DESC
+                LIMIT 100
+                """,
+                (shop_domain,),
+            ).fetchall()
 
         events = conn.execute(
             """
@@ -170,6 +184,7 @@ def _fetch_7d_metrics(shop_domain: str, db_path: str) -> Tuple[Dict[str, Any], L
 
     leaking_codes = sorted(code_stats.values(), key=lambda x: (x["total_loss"], x["total_discounts"]), reverse=True)[:5]
     summary = {
+        "window_label": window_label,
         "total_orders": total_orders,
         "losing_orders": losing_orders,
         "total_net": total_net,
@@ -213,7 +228,7 @@ def render_profit_suite_cards(
                 f"<td>{badge}</td></tr>"
             )
     else:
-        code_rows = "<tr><td colspan='5' style='color:#94a3b8;text-align:center'>No discount code leaks recorded in the last 7 days.</td></tr>"
+        code_rows = "<tr><td colspan='5' style='color:#94a3b8;text-align:center'>No discount code leaks recorded in this window.</td></tr>"
 
     # Guardrail activity log
     if events:
@@ -254,7 +269,7 @@ def render_profit_suite_cards(
 
     return f"""
 <div class="card">
-  <h2><span>📊 Profit-Leak Intelligence (Last 7 Days)</span> {tier_badge}</h2>
+  <h2><span>📊 Profit-Leak Intelligence ({summary['window_label']})</span> {tier_badge}</h2>
   <div class="grid" style="margin-bottom:14px">
     <div style="background:#0f172a;padding:12px;border-radius:8px;border:1px solid #334155">
       <div style="font-size:12px;color:#94a3b8">True Net Profit ({summary['total_orders']} orders)</div>
