@@ -1,6 +1,16 @@
 import dashboard
 import os, json
 DB_PATH = os.environ.get("DB_PATH", getattr(dashboard, "DB_PATH", "margin_guard.db")).strip() or "margin_guard.db"
+from profit_db import (
+    init_profit_tables,
+    get_or_create_shop_settings,
+    save_order_breakdown,
+    get_recent_discount_losses,
+    log_guardrail_event,
+)
+from profit_engine import extract_shipping_paid
+from discount_guard import evaluate_discount_killswitch
+init_profit_tables(DB_PATH)
 if os.path.dirname(DB_PATH):
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
 os.makedirs("config", exist_ok=True)
@@ -427,6 +437,60 @@ class WebhookHandler(BaseHTTPRequestHandler):
 
         log_to_ledger(res)
         dashboard.record_order(self.headers.get("X-Shopify-Shop-Domain"), order_data, res)
+        try:
+            _shop = (self.headers.get("X-Shopify-Shop-Domain") or "").strip().lower()
+            if _shop:
+                get_or_create_shop_settings(_shop, DB_PATH)
+                _ship_paid = extract_shipping_paid(order_data)
+                _ship_cost = float(res.get("est_shipping_cost") or 0.0)
+                _ship_delta = round(_ship_paid - _ship_cost, 2)
+                _codes = [str(d.get('code')).strip() for d in (order_data.get('discount_codes') or []) if d.get('code')]
+                _reasons = [r.strip() for r in str(res.get('hold_reasons') or '').split('|') if r.strip() and r.strip() != 'NONE']
+                if _ship_delta < 0:
+                    _reasons.append(f"SHIPPING_LOSS (${abs(_ship_delta):.2f})")
+                save_order_breakdown({
+                    "shop_domain": _shop,
+                    "order_id": str(res.get("order_id") or order_data.get("id", "")),
+                    "order_name": res.get("order_number") or order_data.get("name", "#0000"),
+                    "created_at": order_data.get("created_at") or res.get("timestamp"),
+                    "gross_line_items": float(order_data.get("total_line_items_price") or res.get("gross_revenue") or 0.0),
+                    "total_discounts": float(res.get("total_discounts") or 0.0),
+                    "subtotal_price": float(order_data.get("subtotal_price") or res.get("gross_revenue") or 0.0),
+                    "shipping_paid": _ship_paid,
+                    "actual_shipping_cost": _ship_cost,
+                    "shipping_delta": _ship_delta,
+                    "total_tax": float(order_data.get("total_tax") or 0.0),
+                    "total_charged": float(order_data.get("total_price") or res.get("gross_revenue") or 0.0),
+                    "total_cogs": float(res.get("total_cogs") or 0.0),
+                    "payment_gateway": str(res.get("payment_gateway") or "unknown"),
+                    "payment_fee": float(res.get("processing_fee") or 0.0),
+                    "true_net_profit": float(res.get("net_profit") or 0.0),
+                    "net_margin_pct": float(res.get("margin_pct") or 0.0),
+                    "discount_codes": _codes,
+                    "leak_reasons": _reasons,
+                    "missing_cogs_items": 0,
+                }, DB_PATH)
+                if _codes and float(res.get('net_profit') or 0.0) < 0:
+                    _tok = ""
+                    try:
+                        _fresh_tok, _ = dashboard.get_shop_token_and_plan(_shop)
+                        if _fresh_tok:
+                            _tok = _fresh_tok
+                    except Exception:
+                        pass
+                    _ks_actions = evaluate_discount_killswitch(
+                        shop_domain=_shop,
+                        access_token=_tok,
+                        discount_codes=_codes,
+                        order_net_profit=float(res.get('net_profit') or 0.0),
+                        db_path=DB_PATH,
+                    )
+                    for _act in _ks_actions:
+                        print(f"    [🛡️] Discount Kill-Switch: {_act['code']} -> {_act['action']}")
+                        if _act.get("action") == "AUTO_PAUSED":
+                            notify_admin_discord("🛑 Discount Code Auto-Paused!", _shop, _act.get("reason", ""))
+        except Exception as _pe:
+            print(f"    [!] profit_db log error: {_pe}")
         
         self.send_response(200)
         self.end_headers()

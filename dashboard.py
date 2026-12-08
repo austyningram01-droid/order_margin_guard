@@ -9,6 +9,8 @@ if os.path.dirname(DB_PATH):
 APP_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://order-margin-guard.onrender.com").rstrip("/")
 SCOPES = "read_products,read_orders,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders"
 
+import dashboard_suite
+
 def load_base_settings():
     if os.path.exists("settings.json"):
         try:
@@ -666,6 +668,8 @@ document.addEventListener('DOMContentLoaded', () => {
     else:
         order_rows = '<tr><td colspan="5" style="color:#94a3b8;text-align:center">No orders evaluated yet. Send a test webhook from Shopify!</td></tr>'
 
+    profit_suite_html = dashboard_suite.render_profit_suite_cards(shop, plan_status, DB_PATH)
+
     html = f"""<!DOCTYPE html>
 <html><head><meta name="shopify-api-key" content="7998051838e756e15758f12b29e9bcf2" /><script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script><meta charset="utf-8"><title>Margin Guard Dashboard</title>
 <style>
@@ -691,7 +695,7 @@ th, td {{ text-align: left; padding: 10px; border-bottom: 1px solid #334155; }}
 </head><body>
 <h1>
   <span>🛡️ Margin Guard App Dashboard</span>
-  <span style="font-size:13px"><span class="badge-ok">{plan_status}</span> <a id="upgradeBtn" class="btn-link" style="margin-left:8px" target="_top" href="https://admin.shopify.com/store/{(shop).replace('.myshopify.com', '')}/charges/Margin-guard-25/pricing_plans">Upgrade ($9.99/mo)</a></span>
+  <span style="font-size:13px"><span class="badge-ok">{plan_status}</span> <a id="upgradeBtn" class="btn-link" style="margin-left:8px" target="_top" href="https://admin.shopify.com/store/{(shop).replace('.myshopify.com', '')}/charges/Margin-guard-25/pricing_plans">Manage Plans</a></span>
 </h1>
 <div class="card">
   <h2>Connected Store</h2>
@@ -703,6 +707,7 @@ th, td {{ text-align: left; padding: 10px; border-bottom: 1px solid #334155; }}
     </form>
   </div>
 </div>
+{profit_suite_html}
 <div class="card">
   <h2>Margin & Alert Settings ({shop})</h2>
   <form method="POST" action="/api/settings">
@@ -821,6 +826,9 @@ def handle_post(handler):
     if handler.path == "/api/settings":
         c.execute("UPDATE merchants SET min_margin_pct = ?, alert_webhook_url = ? WHERE shop_domain = ?",
                   (float(form.get("min_margin_pct", 15.0)), form.get("alert_webhook_url", ""), shop))
+    elif handler.path == "/api/guardrails":
+        _, _cur_plan = get_shop_token_and_plan(shop)
+        dashboard_suite.save_guardrail_settings(shop, form, _cur_plan, DB_PATH)
     elif handler.path == "/api/sku":
         sku = form.get("sku", "").strip()
         if sku:

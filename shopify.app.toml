@@ -4,7 +4,7 @@ application_url = "https://order-margin-guard.onrender.com"
 embedded = true
 
 [access_scopes]
-scopes = "read_fulfillments,write_fulfillments,read_orders,write_orders,read_products"
+scopes = "read_orders,write_orders,read_products,read_merchant_managed_fulfillment_orders,read_discounts,write_discounts"
 use_legacy_install_flow = false
 
 [auth]
