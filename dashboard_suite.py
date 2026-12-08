@@ -8,7 +8,9 @@ from profit_db import (
     get_conn,
     get_or_create_shop_settings,
     init_profit_tables,
+    save_order_breakdown,
 )
+from profit_engine import extract_shipping_paid
 
 DEV_TEST_SHOPS = {"ticktron.myshopify.com"}
 
@@ -307,6 +309,70 @@ def render_profit_suite_cards(
   </table>
 </div>
 """
+
+
+def get_existing_breakdown_ids(shop_domain: str, db_path: str = DEFAULT_DB_PATH):
+    init_profit_tables(db_path)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            "SELECT order_id FROM order_profit_breakdowns WHERE shop_domain = ?",
+            (shop_domain,),
+        ).fetchall()
+    return {str(r["order_id"]) for r in rows}
+
+
+def record_profit_breakdown(
+    shop_domain: str,
+    order_data: Dict[str, Any],
+    res: Dict[str, Any],
+    db_path: str = DEFAULT_DB_PATH,
+) -> None:
+    shop = (shop_domain or "").strip().lower()
+    if not shop:
+        return
+    init_profit_tables(db_path)
+    get_or_create_shop_settings(shop, db_path)
+    ship_paid = extract_shipping_paid(order_data)
+    ship_cost = float(res.get("est_shipping_cost") or 0.0)
+    ship_delta = round(ship_paid - ship_cost, 2)
+    codes = [
+        str(d.get("code")).strip()
+        for d in (order_data.get("discount_codes") or [])
+        if d.get("code")
+    ]
+    reasons = [
+        r.strip()
+        for r in str(res.get("hold_reasons") or "").split("|")
+        if r.strip() and r.strip() != "NONE"
+    ]
+    if ship_delta < 0:
+        reasons.append(f"SHIPPING_LOSS (${abs(ship_delta):.2f})")
+
+    save_order_breakdown(
+        {
+            "shop_domain": shop,
+            "order_id": str(res.get("order_id") or order_data.get("id", "")),
+            "order_name": res.get("order_number") or order_data.get("name", "#0000"),
+            "created_at": order_data.get("created_at") or res.get("timestamp") or datetime.utcnow().isoformat(),
+            "gross_line_items": float(order_data.get("total_line_items_price") or res.get("gross_revenue") or 0.0),
+            "total_discounts": float(res.get("total_discounts") or order_data.get("total_discounts") or 0.0),
+            "subtotal_price": float(order_data.get("subtotal_price") or res.get("gross_revenue") or 0.0),
+            "shipping_paid": ship_paid,
+            "actual_shipping_cost": ship_cost,
+            "shipping_delta": ship_delta,
+            "total_tax": float(order_data.get("total_tax") or 0.0),
+            "total_charged": float(order_data.get("total_price") or res.get("gross_revenue") or 0.0),
+            "total_cogs": float(res.get("total_cogs") or 0.0),
+            "payment_gateway": str(res.get("payment_gateway") or "unknown"),
+            "payment_fee": float(res.get("processing_fee") or 0.0),
+            "true_net_profit": float(res.get("net_profit") or 0.0),
+            "net_margin_pct": float(res.get("margin_pct") or 0.0),
+            "discount_codes": codes,
+            "leak_reasons": reasons,
+            "missing_cogs_items": 0,
+        },
+        db_path,
+    )
 
 
 if __name__ == "__main__":

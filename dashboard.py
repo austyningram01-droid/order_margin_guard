@@ -371,10 +371,15 @@ def sync_recent_orders(target_shop):
     existing = {r[0] for r in c.fetchall()}
     conn.close()
 
+    existing_breakdowns = dashboard_suite.get_existing_breakdown_ids(shop, DB_PATH)
+
     added = 0
     for order_data in reversed(orders):
         order_name = str(order_data.get("name") or f"#{order_data.get('order_number', '0000')}")
-        if order_name in existing:
+        order_id = str(order_data.get("id") or "")
+        in_logs = order_name in existing
+        in_breakdowns = bool(order_id) and order_id in existing_breakdowns
+        if in_logs and in_breakdowns:
             continue
         if evaluate_order_margin:
             try:
@@ -383,9 +388,17 @@ def sync_recent_orders(target_shop):
                 res = {"action": "APPROVED", "margin_pct": 100.0}
         else:
             res = {"action": "APPROVED", "margin_pct": 100.0}
-        record_order(shop, order_data, res)
-        existing.add(order_name)
-        added += 1
+        if not in_breakdowns:
+            try:
+                dashboard_suite.record_profit_breakdown(shop, order_data, res, DB_PATH)
+                if order_id:
+                    existing_breakdowns.add(order_id)
+            except Exception as _pe:
+                print(f"[!] profit_db backfill error: {_pe}")
+        if not in_logs:
+            record_order(shop, order_data, res)
+            existing.add(order_name)
+            added += 1
     return added
 
 def handle_get(handler):
